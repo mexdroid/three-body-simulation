@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dreikörper-Labor</title>
+<meta name="claude:search" content="3D-Simulation des Zwei- und Dreikörperproblems. Massen, Positionen und Geschwindigkeitsvektoren einstellen, Körper starten und ihre Bahnen beobachten. Gravitations-Simulator mit Leuchtspuren und Beispielen wie der Achterbahn.">
+<style>
+:root{color-scheme:dark;--bg:#0d1224;--panel:#171e36;--line:#323c60;--text:#e8ecf8;--mute:#9aa5c8;--c0:#ffb545;--c1:#4fd1e8;--c2:#f06ba8;--c3:#8be06a;--c4:#b69cff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:14px system-ui,sans-serif;display:flex}
+#view{flex:1;min-width:0;position:relative;touch-action:none;overflow:hidden}
+canvas{display:block}
+#info{position:absolute;left:12px;bottom:10px;color:var(--mute);pointer-events:none;font-variant-numeric:tabular-nums}
+aside{width:320px;overflow:auto;background:var(--panel);border-left:1px solid var(--line);padding:14px}
+h1{font-size:20px;margin:0 0 10px}
+.row{display:flex;gap:8px;margin:8px 0;align-items:center}
+button,select,input{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:6px;min-width:0}
+button{cursor:pointer;flex:1}
+#go{background:var(--c0);color:#0d1224;font-weight:700;border:0}
+select{flex:1}
+input[type=range]{flex:1;padding:0}
+fieldset{border:0;border-top:3px solid var(--c);margin:14px 0 0;padding:6px 0 0}
+legend{color:var(--c);font-weight:700;padding-right:8px}
+.g{display:grid;grid-template-columns:76px repeat(3,1fr);gap:5px;align-items:center;margin-top:5px}
+.g input{width:100%}
+small{color:var(--mute)}
+@media(pointer:coarse){.g>:not(.m){display:none}}
+@media(max-width:700px){body{flex-direction:column}#view{flex:none;height:55%}aside{width:100%;flex:1;border:0}}
+</style>
+</head>
+<body>
+<div id="view"><div id="info"></div></div>
+<aside>
+<h1>Dreikörper-Labor</h1>
+<div class="row"><select id="preset" aria-label="Beispiel"></select><select id="n" aria-label="Anzahl Körper"><option value="2">2 Körper</option><option value="3">3 Körper</option><option value="4">4 Körper</option><option value="5">5 Körper</option></select></div>
+<div class="row"><button id="go">Start</button><button id="reset">Zurücksetzen</button></div>
+<div class="row">Tempo<input id="speed" type="range" min="0.05" max="4" step="0.05" value="0.4"></div>
+<div class="row">Spurlänge<input id="trail" type="range" min="50" max="4000" step="50" value="1200"></div>
+<div class="row"><label><input id="com" type="checkbox" checked> Schwerpunkt im Zentrum halten</label></div>
+<div id="bodies"></div>
+<p><small>Vor dem Start: Körper ziehen, um ihn zu platzieren, oder den Punkt an der Pfeilspitze ziehen, um die Geschwindigkeit zu ändern (nach einem Lauf zuerst «Zurücksetzen»). Daneben ziehen dreht die Ansicht, zwei Finger oder Mausrad zoomen. z zeigt nach oben. Einheiten sind frei gewählt (G = 1).</small></p>
+</aside>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), COL=[0xffb545,0x4fd1e8,0xf06ba8,0x8be06a,0xb69cff];
+// pro Körper: [Masse, x,y,z, vx,vy,vz]
+const a=.466203685,b=.43236573,L=.7598,h=Math.sqrt(3)/2;
+const P={
+"Achterbahn (stabil)":[[1,-.970004,.243087,0,a,b,0],[1,.970004,-.243087,0,a,b,0],[1,0,0,0,-2*a,-2*b,0]],
+"Sonne, Planet, Mond":[[100,0,0,0,0,0,0],[1,5,0,0,0,4.495,0],[.01,5.2,0,0,0,6.73,0]],
+"Dreieck (Lagrange)":[[1,1,0,0,0,L,0],[1,-.5,h,0,-L*h,-L/2,0],[1,-.5,-h,0,L*h,-L/2,0]],
+"Chaos in 3D":[[3,-1.5,0,0,0,-.6,.3],[2,1.5,0,0,0,.7,-.2],[1,0,1.5,1,-.6,0,-.5]],
+"Pythagoras 3-4-5":[[3,1,3,0,0,0,0],[4,-2,-1,0,0,0,0],[5,1,-1,0,0,0,0]],
+"Sonne mit 4 Planeten":[[100,0,0,0,0,0,0],[.3,3,0,0,0,5.77,0],[.3,-5,0,0,0,-4.47,0],[.3,0,7,0,-3.78,0,0],[.3,0,-9.5,0,3.24,0,.3]],
+"Doppelstern (2 Körper)":[[10,-.18,0,0,0,-.213,0],[1,1.82,0,0,0,2.132,0]]
+};
+const scene=new THREE.Scene(), cam=new THREE.PerspectiveCamera(50,1,.01,5000), ren=new THREE.WebGLRenderer({antialias:true,alpha:true});
+cam.up.set(0,0,1); ren.setPixelRatio(Math.min(devicePixelRatio,2)); $('view').prepend(ren.domElement);
+const grid=new THREE.GridHelper(20,20,0x323c60,0x222a48); grid.rotation.x=Math.PI/2; scene.add(grid);
+scene.add(new THREE.AmbientLight(0xffffff,.6)); const sun=new THREE.DirectionalLight(0xffffff,.7); sun.position.set(3,-4,6); scene.add(sun);
+
+let B=[], objs=[], run=false, t=0, E0=0, az=-1.3, el=.8, dist=7;
+
+function panel(data){
+  $('bodies').innerHTML='';
+  data.forEach((d,i)=>{
+    const f=document.createElement('fieldset'); f.style.setProperty('--c','var(--c'+i+')');
+    const inp=(k,l,c='')=>`<input class="${c}" type="number" step="0.1" data-b="${i}" data-k="${k}" value="${d[k]}" aria-label="${l}">`;
+    f.innerHTML=`<legend>Körper ${i+1}</legend><div class="g"><span class="m">Masse</span>${inp(0,'Masse','m')}<span></span><span></span><span></span><small>x</small><small>y</small><small>z</small><span>Position</span>${inp(1,'x')}${inp(2,'y')}${inp(3,'z')}<span>Vektor v</span>${inp(4,'vx')}${inp(5,'vy')}${inp(6,'vz')}</div>`;
+    $('bodies').append(f);
+  });
+}
+function read(){
+  const d=[...Array(+$('n').value)].map(()=>Array(7).fill(0));
+  document.querySelectorAll('[data-b]').forEach(e=>{if(d[e.dataset.b])d[e.dataset.b][e.dataset.k]=parseFloat(e.value)||0});
+  return d;
+}
+function reset(){
+  run=false; $('go').textContent='Start'; t=0;
+  B=read().map(d=>({m:Math.max(d[0],.001),p:new THREE.Vector3(d[1],d[2],d[3]),v:new THREE.Vector3(d[4],d[5],d[6]),a:new THREE.Vector3()}));
+  if($('com').checked){
+    const M=B.reduce((s,o)=>s+o.m,0), c=new THREE.Vector3(), u=new THREE.Vector3();
+    B.forEach(o=>{c.addScaledVector(o.p,o.m/M);u.addScaledVector(o.v,o.m/M)});
+    B.forEach(o=>{o.p.sub(c);o.v.sub(u)});
+  }
+  objs.forEach(o=>scene.remove(o.mesh,o.line,o.arrow,o.tip));
+  objs=B.map((o,i)=>{
+    const mesh=new THREE.Mesh(new THREE.SphereGeometry(1,32,20),new THREE.MeshStandardMaterial({color:COL[i],emissive:COL[i],emissiveIntensity:.35}));
+    const line=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({vertexColors:true,transparent:true,depthWrite:false}));
+    line.frustumCulled=false;
+    const arrow=new THREE.ArrowHelper(new THREE.Vector3(1,0,0),o.p,1,COL[i]);
+    const tip=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),new THREE.MeshBasicMaterial({color:COL[i],transparent:true,opacity:.7,depthTest:false}));
+    scene.add(mesh,line,arrow,tip); return {mesh,line,arrow,tip,pts:[o.p.clone()]};
+  });
+  accel(); E0=energy();
+}
+const EPS=1e-4, r=new THREE.Vector3();
+function accel(){
+  B.forEach(o=>o.a.set(0,0,0));
+  for(let i=0;i<B.length;i++)for(let j=i+1;j<B.length;j++){
+    r.subVectors(B[j].p,B[i].p); const d2=r.lengthSq()+EPS, k=1/(d2*Math.sqrt(d2));
+    B[i].a.addScaledVector(r,B[j].m*k); B[j].a.addScaledVector(r,-B[i].m*k);
+  }
+}
+function energy(){
+  let E=0;
+  B.forEach((o,i)=>{E+=.5*o.m*o.v.lengthSq(); for(let j=i+1;j<B.length;j++)E-=o.m*B[j].m/Math.sqrt(o.p.distanceToSquared(B[j].p)+EPS)});
+  return E;
+}
+function step(T){
+  // Leapfrog mit kleineren Schritten bei nahen Begegnungen
+  let done=0,n=0;
+  while(done<T&&n++<4000){
+    let dt=.004;
+    for(let i=0;i<B.length;i++)for(let j=i+1;j<B.length;j++)
+      dt=Math.min(dt,.01*Math.sqrt(Math.pow(B[i].p.distanceToSquared(B[j].p)+EPS,1.5)/(B[i].m+B[j].m)));
+    dt=Math.min(dt,T-done);
+    B.forEach(o=>{o.v.addScaledVector(o.a,dt/2);o.p.addScaledVector(o.v,dt)});
+    accel();
+    B.forEach(o=>o.v.addScaledVector(o.a,dt/2));
+    done+=dt; t+=dt;
+  }
+}
+let last=performance.now();
+function frame(now){
+  const sec=Math.min((now-last)/1000,.05); last=now;
+  if(run){
+    for(let s=0;s<4;s++){step(sec*$('speed').value/4); objs.forEach((o,i)=>o.pts.push(B[i].p.clone()));}
+  }
+  objs.forEach((o,i)=>{
+    const max=+$('trail').value; if(o.pts.length>max)o.pts.splice(0,o.pts.length-max);
+    o.line.geometry.dispose(); o.line.geometry=new THREE.BufferGeometry().setFromPoints(o.pts);
+    const c=new THREE.Color(COL[i]), n=o.pts.length, col=new Float32Array(n*4);
+    for(let k=0;k<n;k++)col.set([c.r,c.g,c.b,k/Math.max(1,n-1)],k*4);
+    o.line.geometry.setAttribute('color',new THREE.BufferAttribute(col,4));
+    o.mesh.position.copy(B[i].p); o.mesh.scale.setScalar(Math.min(.35,.08*Math.cbrt(B[i].m))*Math.max(.6,dist/9));
+    const s=B[i].v.length(), g=dist*.06, dir=s>1e-6?B[i].v.clone().divideScalar(s):new THREE.Vector3(0,0,1);
+    o.arrow.visible=!run&&t===0;
+    if(o.arrow.visible){o.arrow.position.copy(B[i].p);o.arrow.setDirection(dir);o.arrow.setLength(s+g,g*.4,g*.25)}
+    o.tip.visible=!run&&t===0; o.tip.position.copy(B[i].p).addScaledVector(dir,s+g); o.tip.scale.setScalar(dist*.016);
+  });
+  cam.position.set(Math.cos(el)*Math.cos(az),Math.cos(el)*Math.sin(az),Math.sin(el)).multiplyScalar(dist); cam.lookAt(0,0,0);
+  $('info').textContent=`Zeit ${t.toFixed(1)}, Energiefehler ${(Math.abs((energy()-E0)/(E0||1))*100).toFixed(3)} %`;
+  ren.render(scene,cam); requestAnimationFrame(frame);
+}
+function load(){
+  const d=P[$('preset').value]; if(!d)return; $('n').value=d.length; $('com').checked=true; panel(d); reset();
+  dist=Math.max(5,Math.max(...B.map(o=>o.p.length()))*2.8);
+}
+Object.keys(P).forEach(k=>$('preset').add(new Option(k,k)));
+$('preset').add(new Option('Eigene Anordnung',''));
+const own=()=>$('preset').value='';
+$('preset').onchange=load;
+$('n').onchange=()=>{const d=read(), full=[[1,-1,0,0,0,-.5,0],[1,1,0,0,0,.5,0],[.5,0,1.5,.5,-.4,0,0],[.5,0,-1.5,-.5,.4,0,0],[.3,0,0,1.5,0,.4,0]];
+  panel(full.slice(0,+$('n').value).map((x,i)=>d[i].some(v=>v)?d[i]:x)); own(); reset();
+  dist=Math.max(5,Math.max(...B.map(o=>o.p.length()))*2.8)};
+$('bodies').oninput=()=>{own();reset()}; $('com').onchange=reset;
+$('reset').onclick=reset;
+$('go').onclick=()=>{run=!run;$('go').textContent=run?'Pause':'Start'};
+const pts=new Map(), el0=ren.domElement;
+let drag=null;
+const ray=new THREE.Raycaster(), plane=new THREE.Plane();
+el0.onpointerdown=e=>{
+  el0.setPointerCapture(e.pointerId);
+  if(drag)return;
+  if(!pts.size&&!run&&t===0){
+    const R=el0.getBoundingClientRect(); let best=32;
+    objs.forEach((o,i)=>[o.tip,o.mesh].forEach(m=>{const q=m.position.clone().project(cam);
+      const d=Math.hypot((q.x+1)/2*R.width+R.left-e.clientX,(1-q.y)/2*R.height+R.top-e.clientY);
+      if(d<best){best=d;drag={i,id:e.pointerId,pos:m===o.mesh}}}));
+    if(drag){
+      plane.setFromNormalAndCoplanarPoint(cam.getWorldDirection(new THREE.Vector3()),(drag.pos?objs[drag.i].mesh:objs[drag.i].tip).position);
+      // Werte so übernehmen, wie sie angezeigt werden, damit beim Ziehen nichts springt
+      $('com').checked=false; own();
+      B.forEach((o,i)=>[...o.p.toArray(),...o.v.toArray()].forEach((v,k)=>document.querySelector(`[data-b="${i}"][data-k="${k+1}"]`).value=+v.toFixed(4)));
+      return;
+    }
+  }
+  pts.set(e.pointerId,e);
+};
+el0.onpointerup=el0.onpointercancel=e=>{pts.delete(e.pointerId);if(drag&&drag.id===e.pointerId)drag=null};
+const zoom=f=>dist=Math.min(500,Math.max(1,dist*f));
+el0.onpointermove=e=>{
+  if(drag&&drag.id===e.pointerId){
+    if(run||t!==0){drag=null;return}
+    const R=el0.getBoundingClientRect(), hit=new THREE.Vector3();
+    ray.setFromCamera({x:(e.clientX-R.left)/R.width*2-1,y:1-(e.clientY-R.top)/R.height*2},cam);
+    if(ray.ray.intersectPlane(plane,hit)){
+      const o=B[drag.i];
+      let v;
+      if(drag.pos){v=o.p.copy(hit);objs[drag.i].pts=[hit.clone()];accel()}
+      else{v=o.v.copy(hit).sub(o.p);const len=v.length();v.setLength(Math.max(0,len-dist*.06))}
+      v.toArray().forEach((x,k)=>document.querySelector(`[data-b="${drag.i}"][data-k="${k+(drag.pos?1:4)}"]`).value=+x.toFixed(3));
+      E0=energy();
+    }
+    return;
+  }
+  const o=pts.get(e.pointerId); if(!o)return;
+  if(pts.size===1){az-=(e.clientX-o.clientX)*.008;el=Math.max(-1.5,Math.min(1.5,el+(e.clientY-o.clientY)*.008))}
+  else{const q=[...pts.entries()].find(x=>x[0]!==e.pointerId)[1];
+    zoom(Math.hypot(o.clientX-q.clientX,o.clientY-q.clientY)/(Math.hypot(e.clientX-q.clientX,e.clientY-q.clientY)||1))}
+  pts.set(e.pointerId,e);
+};
+el0.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(e.deltaY*.001))},{passive:false});
+new ResizeObserver(()=>{const w=$('view').clientWidth,hh=$('view').clientHeight;ren.setSize(w,hh);cam.aspect=w/hh;cam.updateProjectionMatrix()}).observe($('view'));
+load(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
